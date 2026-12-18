@@ -29,13 +29,16 @@ spec:
         livenessProbe:
           exec:
             command:
-            - test $(mongosh --port {{ .Values.mongo.port }} --quiet --eval "try {rs.initiate({_id:'{{ .Values.mongo.replicaSet }}',members:[{_id:0,host:\"mongo-1:{{ .Values.mongo.port }}\"}]})} catch(e)
-              {rs.status().ok}") -eq 1
-          initialDelaySeconds: 30
-          periodSeconds: 10
+            - /bin/sh
+            - -c
+            - mongosh --port {{ .Values.mongo.port }} --quiet --eval "try {rs.initiate({_id:'{{ .Values.mongo.replicaSet }}',members:[{_id:0,host:\"mongo-1-0.mongo-1.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.mongo.port }}\"}]})} catch(e) {}; db.adminCommand('ping')"
+          initialDelaySeconds: 60
+          periodSeconds: 15
+          timeoutSeconds: 30
+          failureThreshold: 6
         name: mongo-1
         ports:
-        - containerPort: '{{ .Values.mongo.port }}'
+        - containerPort: {{ .Values.mongo.port }}
           protocol: TCP
         volumeMounts:
         - mountPath: /data/db
@@ -48,6 +51,9 @@ spec:
     spec:
       accessModes:
       - ReadWriteOnce
+      {{- if .Values.mongo.persistence.storageClass }}
+      storageClassName: {{ .Values.mongo.persistence.storageClass | quote }}
+      {{- end }}
       resources:
         requests:
           storage: '{{ .Values.mongo.persistence.size }}'

@@ -8,15 +8,15 @@ metadata:
   name: any-sync-node-2
 spec:
   ports:
-  - name: syncNode2-tcp
-    port: '{{ .Values.syncNode2.port }}'
-    targetPort: '{{ .Values.syncNode2.port }}'
-    nodePort: '{{ .Values.syncNode2.nodePort }}'
-  - name: syncNode2-quic
-    port: '{{ .Values.syncNode2.quicPort }}'
+  - name: syncnode2-tcp
+    port: {{ .Values.syncNode2.port }}
+    targetPort: {{ .Values.syncNode2.port }}
+    nodePort: {{ .Values.syncNode2.nodePort }}
+  - name: syncnode2-quic
+    port: {{ .Values.syncNode2.quicPort }}
     protocol: UDP
-    targetPort: '{{ .Values.syncNode2.quicPort }}'
-    nodePort: '{{ .Values.syncNode2.quicNodePort }}'
+    targetPort: {{ .Values.syncNode2.quicPort }}
+    nodePort: {{ .Values.syncNode2.quicNodePort }}
   - name: '8082'
     port: 8082
     targetPort: 8080
@@ -24,5 +24,6 @@ spec:
     port: 8002
     targetPort: 8000
   selector:
-    io.kompose.service: any-sync-node-2
+    app.kubernetes.io/name: any-sync-node-2
+    app.kubernetes.io/instance: '{{ .Release.Name }}'
   type: NodePort

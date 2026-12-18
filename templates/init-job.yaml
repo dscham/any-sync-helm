@@ -32,11 +32,19 @@ spec:
             - -c
             - |
               set -e
-              echo "INFO: Installing runtime dependencies..."
+              echo "INFO: Checking if network configs already exist..."
               export DEBIAN_FRONTEND=noninteractive
-              apt-get update -qq
+              apt-get update -qq && apt-get install -y -qq curl > /dev/null 2>&1
+              if curl -s --cacert /var/run/secrets/kubernetes.io/serviceaccount/ca.crt \
+                 -H "Authorization: Bearer $(cat /var/run/secrets/kubernetes.io/serviceaccount/token)" \
+                 https://kubernetes.default.svc/api/v1/namespaces/{{ .Release.Namespace }}/secrets/{{ include "any-sync.fullname" . }}-network-configs | grep -qE '"kind"[[:space:]]*:[[:space:]]*"Secret"'; then
+                echo "INFO: Network configs already exist in Secret. Skipping dependency installation and generation!"
+                exit 0
+              fi
+
+              echo "INFO: Installing runtime dependencies..."
               apt-get install -y -qq --no-install-recommends \
-                bash curl ca-certificates perl python3 python3-yaml python-is-python3 > /dev/null 2>&1
+                bash ca-certificates perl python3 python3-yaml python-is-python3 > /dev/null 2>&1
               ARCH=$(dpkg --print-architecture)
               curl -sL "https://github.com/mikefarah/yq/releases/latest/download/yq_linux_${ARCH}" \
                 -o /usr/local/bin/yq
@@ -68,9 +76,9 @@ spec:
                 NODE_PORT={{ index $.Values $svc "nodePort" }}
                 QUIC_INT={{ index $.Values $svc "quicPort" }}
                 QUIC_NODE={{ index $.Values $svc "quicNodePort" }}
-                # Replace externalHostname:internalPort with externalHostname:nodePort
-                sed -i "s|${HOSTNAME}:${INT_PORT}|${HOSTNAME}:${NODE_PORT}|g" /code/etc/client.yml
-                sed -i "s|${HOSTNAME}:${QUIC_INT}|${HOSTNAME}:${QUIC_NODE}|g" /code/etc/client.yml
+                # Replace externalHostname:internalPort with externalHostname:nodePort in all configs
+                find /code/etc -name "*.yml" -type f -exec sed -i "s|${HOSTNAME}:${INT_PORT}|${HOSTNAME}:${NODE_PORT}|g" {} +
+                find /code/etc -name "*.yml" -type f -exec sed -i "s|${HOSTNAME}:${QUIC_INT}|${HOSTNAME}:${QUIC_NODE}|g" {} +
                 {{- end }}
                 echo "INFO: External addresses patched."
               fi
@@ -96,8 +104,13 @@ spec:
             - /bin/sh
             - -c
             - |
+              if kubectl get secret {{ include "any-sync.fullname" . }}-network-configs >/dev/null 2>&1; then
+                echo "INFO: Network configs already exist in Secret. Skipping secret creation."
+                exit 0
+              fi
+
               echo "INFO: Storing generated configuration into Secret..."
-              
+
               # Flatten the configs for easier secret projection
               cp /code/etc/any-sync-node-1/config.yml /code/etc/node-1.yml
               cp /code/etc/any-sync-node-2/config.yml /code/etc/node-2.yml
@@ -106,7 +119,7 @@ spec:
               cp /code/etc/any-sync-coordinator/network.yml /code/etc/network.yml
               cp /code/etc/any-sync-filenode/config.yml /code/etc/filenode.yml
               cp /code/etc/any-sync-consensusnode/config.yml /code/etc/consensusnode.yml
-              
+
               kubectl create secret generic {{ include "any-sync.fullname" . }}-network-configs \
                 --from-file=client.yml=/code/etc/client.yml \
                 --from-file=node-1.yml=/code/etc/node-1.yml \
@@ -118,7 +131,7 @@ spec:
                 --from-file=consensusnode.yml=/code/etc/consensusnode.yml \
                 --from-file=aws-credentials=/code/etc/.aws/credentials \
                 --dry-run=client -o yaml | kubectl apply -f -
-                
+
               echo "INFO: Secret {{ include "any-sync.fullname" . }}-network-configs successfully created."
           volumeMounts:
             - name: storage

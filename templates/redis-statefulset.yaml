@@ -29,7 +29,7 @@ spec:
         - --appendonly
         - 'yes'
         - --maxmemory
-        - 256mb
+        - '{{ .Values.redis.maxMemory }}'
         - --maxmemory-policy
         - noeviction
         - --protected-mode
@@ -43,7 +43,7 @@ spec:
             - redis-cli
             - --raw
             - -p
-            - '6379'
+            - '{{ .Values.redis.port }}'
             - incr
             - ping
           failureThreshold: 3
@@ -51,7 +51,7 @@ spec:
           timeoutSeconds: 30
         name: redis
         ports:
-        - containerPort: '{{ .Values.redis.port }}'
+        - containerPort: {{ .Values.redis.port }}
           protocol: TCP
         volumeMounts:
         - mountPath: /data
@@ -64,6 +64,9 @@ spec:
     spec:
       accessModes:
       - ReadWriteOnce
+      {{- if .Values.redis.persistence.storageClass }}
+      storageClassName: {{ .Values.redis.persistence.storageClass | quote }}
+      {{- end }}
       resources:
         requests:
           storage: '{{ .Values.redis.persistence.size }}'

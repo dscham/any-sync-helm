@@ -9,8 +9,9 @@ metadata:
 spec:
   ports:
   - name: redis-tcp
-    port: '{{ .Values.redis.port }}'
-    targetPort: '{{ .Values.redis.port }}'
+    port: {{ .Values.redis.port }}
+    targetPort: {{ .Values.redis.port }}
   selector:
-    io.kompose.service: redis
+    app.kubernetes.io/name: redis
+    app.kubernetes.io/instance: '{{ .Release.Name }}'
   clusterIP: None
