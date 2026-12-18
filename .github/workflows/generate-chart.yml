@@ -85,10 +85,14 @@ jobs:
           TMPDIR=$(mktemp -d)
           cp -r charts/any-sync/* "$TMPDIR/"
 
+          # Discard regenerated chart changes in working tree before switching branches
+          git reset --hard HEAD
+          git clean -fd charts/ .tmp-chart/ || true
+
           # Switch to main (create orphan if it doesn't exist)
           if git ls-remote --exit-code --heads origin main > /dev/null 2>&1; then
             git fetch origin main
-            git checkout main
+            git checkout -f main
           else
             git checkout --orphan main
             git rm -rf .
