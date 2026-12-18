@@ -1,0 +1,22 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: garage-config
+  labels:
+    app.kubernetes.io/name: garage
+    app.kubernetes.io/instance: {{ .Release.Name | quote }}
+    app.kubernetes.io/managed-by: {{ .Release.Service | quote }}
+data:
+  garage.toml: |
+    metadata_dir = "/var/lib/garage/meta"
+    data_dir     = "/var/lib/garage/data"
+    db_engine    = "sqlite"
+
+    replication_factor = 1
+
+    rpc_bind_addr   = "[::]:{{ .Values.garage.rpcPort }}"
+    rpc_public_addr = "garage:{{ .Values.garage.rpcPort }}"
+
+    [s3_api]
+    api_bind_addr = "[::]:{{ .Values.garage.port }}"
+    s3_region     = {{ .Values.garage.region | quote }}

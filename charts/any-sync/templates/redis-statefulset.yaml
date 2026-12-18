@@ -1,11 +1,11 @@
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
+  name: redis
   labels:
     app.kubernetes.io/name: redis
     app.kubernetes.io/instance: '{{ .Release.Name }}'
     app.kubernetes.io/managed-by: '{{ .Release.Service }}'
-  name: redis
 spec:
   replicas: 1
   selector:
@@ -19,8 +19,11 @@ spec:
         app.kubernetes.io/instance: '{{ .Release.Name }}'
         app.kubernetes.io/managed-by: '{{ .Release.Service }}'
     spec:
+      restartPolicy: Always
       containers:
-      - args:
+      - name: redis
+        image: '{{ .Values.redis.image.repository }}:{{ .Values.redis.image.tag }}'
+        args:
         - redis-server
         - --port
         - '{{ .Values.redis.port }}'
@@ -29,34 +32,31 @@ spec:
         - --appendonly
         - 'yes'
         - --maxmemory
-        - 256mb
+        - '{{ .Values.redis.maxMemory }}'
         - --maxmemory-policy
         - noeviction
         - --protected-mode
         - 'no'
         - --loadmodule
         - /opt/redis-stack/lib/redisbloom.so
-        image: '{{ .Values.redis.image.repository }}:{{ .Values.redis.image.tag }}'
+        ports:
+        - containerPort: {{ .Values.redis.port }}
+          protocol: TCP
         livenessProbe:
           exec:
             command:
             - redis-cli
             - --raw
             - -p
-            - '6379'
+            - '{{ .Values.redis.port }}'
             - incr
             - ping
           failureThreshold: 3
           periodSeconds: 10
           timeoutSeconds: 30
-        name: redis
-        ports:
-        - containerPort: '{{ .Values.redis.port }}'
-          protocol: TCP
         volumeMounts:
-        - mountPath: /data
-          name: redis-claim0
-      restartPolicy: Always
+        - name: redis-claim0
+          mountPath: /data
   serviceName: redis
   volumeClaimTemplates:
   - metadata:
@@ -64,6 +64,9 @@ spec:
     spec:
       accessModes:
       - ReadWriteOnce
+      {{- if .Values.redis.persistence.storageClass }}
+      storageClassName: {{ .Values.redis.persistence.storageClass | quote }}
+      {{- end }}
       resources:
         requests:
           storage: '{{ .Values.redis.persistence.size }}'

@@ -1,11 +1,11 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
+  name: any-sync-filenode
   labels:
     app.kubernetes.io/name: any-sync-filenode
     app.kubernetes.io/instance: '{{ .Release.Name }}'
     app.kubernetes.io/managed-by: '{{ .Release.Service }}'
-  name: any-sync-filenode
 spec:
   replicas: 1
   selector:
@@ -21,13 +21,14 @@ spec:
         app.kubernetes.io/instance: '{{ .Release.Name }}'
         app.kubernetes.io/managed-by: '{{ .Release.Service }}'
     spec:
+      restartPolicy: Always
       containers:
-      - image: '{{ .Values.filenode.image.repository }}:{{ .Values.filenode.image.tag }}'
-        name: any-sync-filenode
+      - name: any-sync-filenode
+        image: '{{ .Values.filenode.image.repository }}:{{ .Values.filenode.image.tag }}'
         ports:
-        - containerPort: '{{ .Values.filenode.port }}'
+        - containerPort: {{ .Values.filenode.port }}
           protocol: TCP
-        - containerPort: '{{ .Values.filenode.quicPort }}'
+        - containerPort: {{ .Values.filenode.quicPort }}
           protocol: UDP
         - containerPort: 8000
           protocol: TCP
@@ -37,16 +38,15 @@ spec:
           requests:
             memory: '{{ .Values.filenode.resources.requests.memory }}'
         volumeMounts:
-        - mountPath: /etc/any-sync-filenode/config.yml
-          name: network-configs
+        - name: network-configs
+          mountPath: /etc/any-sync-filenode/config.yml
           subPath: filenode.yml
-        - mountPath: /root/.aws/credentials
-          name: network-configs
+        - name: network-configs
+          mountPath: /root/.aws/credentials
           readOnly: true
           subPath: aws-credentials
-        - mountPath: /networkStore
-          name: any-sync-filenode-claim2
-      restartPolicy: Always
+        - name: any-sync-filenode-claim2
+          mountPath: /networkStore
       volumes:
       - name: any-sync-filenode-claim2
         persistentVolumeClaim:

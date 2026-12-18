@@ -1,11 +1,11 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
+  name: any-sync-consensusnode
   labels:
     app.kubernetes.io/name: any-sync-consensusnode
     app.kubernetes.io/instance: '{{ .Release.Name }}'
     app.kubernetes.io/managed-by: '{{ .Release.Service }}'
-  name: any-sync-consensusnode
 spec:
   replicas: 1
   selector:
@@ -21,13 +21,14 @@ spec:
         app.kubernetes.io/instance: '{{ .Release.Name }}'
         app.kubernetes.io/managed-by: '{{ .Release.Service }}'
     spec:
+      restartPolicy: Always
       containers:
-      - image: '{{ .Values.consensusnode.image.repository }}:{{ .Values.consensusnode.image.tag }}'
-        name: any-sync-consensusnode
+      - name: any-sync-consensusnode
+        image: '{{ .Values.consensusnode.image.repository }}:{{ .Values.consensusnode.image.tag }}'
         ports:
-        - containerPort: '{{ .Values.consensusnode.port }}'
+        - containerPort: {{ .Values.consensusnode.port }}
           protocol: TCP
-        - containerPort: '{{ .Values.consensusnode.quicPort }}'
+        - containerPort: {{ .Values.consensusnode.quicPort }}
           protocol: UDP
         - containerPort: 8000
           protocol: TCP
@@ -37,12 +38,11 @@ spec:
           requests:
             memory: '{{ .Values.consensusnode.resources.requests.memory }}'
         volumeMounts:
-        - mountPath: /etc/any-sync-consensusnode/config.yml
-          name: network-configs
+        - name: network-configs
+          mountPath: /etc/any-sync-consensusnode/config.yml
           subPath: consensusnode.yml
-        - mountPath: /networkStore
-          name: any-sync-consensusnode-claim1
-      restartPolicy: Always
+        - name: any-sync-consensusnode-claim1
+          mountPath: /networkStore
       volumes:
       - name: any-sync-consensusnode-claim1
         persistentVolumeClaim:

@@ -1,11 +1,11 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
+  name: any-sync-node-1
   labels:
     app.kubernetes.io/name: any-sync-node-1
     app.kubernetes.io/instance: '{{ .Release.Name }}'
     app.kubernetes.io/managed-by: '{{ .Release.Service }}'
-  name: any-sync-node-1
 spec:
   replicas: 1
   selector:
@@ -21,13 +21,14 @@ spec:
         app.kubernetes.io/instance: '{{ .Release.Name }}'
         app.kubernetes.io/managed-by: '{{ .Release.Service }}'
     spec:
+      restartPolicy: Always
       containers:
-      - image: '{{ .Values.syncNode1.image.repository }}:{{ .Values.syncNode1.image.tag }}'
-        name: any-sync-node-1
+      - name: any-sync-node-1
+        image: '{{ .Values.syncNode1.image.repository }}:{{ .Values.syncNode1.image.tag }}'
         ports:
-        - containerPort: '{{ .Values.syncNode1.port }}'
+        - containerPort: {{ .Values.syncNode1.port }}
           protocol: TCP
-        - containerPort: '{{ .Values.syncNode1.quicPort }}'
+        - containerPort: {{ .Values.syncNode1.quicPort }}
           protocol: UDP
         - containerPort: 8080
           protocol: TCP
@@ -39,20 +40,19 @@ spec:
           requests:
             memory: '{{ .Values.syncNode1.resources.requests.memory }}'
         volumeMounts:
-        - mountPath: /etc/any-sync-node/config.yml
-          name: network-configs
+        - name: network-configs
+          mountPath: /etc/any-sync-node/config.yml
           subPath: node-1.yml
-        - mountPath: /root/.aws/credentials
-          name: network-configs
+        - name: network-configs
+          mountPath: /root/.aws/credentials
           readOnly: true
           subPath: aws-credentials
-        - mountPath: /storage
-          name: any-sync-node-1-claim2
-        - mountPath: /anyStorage
-          name: any-sync-node-1-claim3
-        - mountPath: /networkStore
-          name: any-sync-node-1-claim4
-      restartPolicy: Always
+        - name: any-sync-node-1-claim2
+          mountPath: /storage
+        - name: any-sync-node-1-claim3
+          mountPath: /anyStorage
+        - name: any-sync-node-1-claim4
+          mountPath: /networkStore
       volumes:
       - name: any-sync-node-1-claim2
         persistentVolumeClaim:

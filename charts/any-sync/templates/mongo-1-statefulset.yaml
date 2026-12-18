@@ -1,11 +1,11 @@
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
+  name: mongo-1
   labels:
     app.kubernetes.io/name: mongo-1
     app.kubernetes.io/instance: '{{ .Release.Name }}'
     app.kubernetes.io/managed-by: '{{ .Release.Service }}'
-  name: mongo-1
 spec:
   replicas: 1
   selector:
@@ -19,28 +19,31 @@ spec:
         app.kubernetes.io/instance: '{{ .Release.Name }}'
         app.kubernetes.io/managed-by: '{{ .Release.Service }}'
     spec:
+      restartPolicy: Always
       containers:
-      - args:
+      - name: mongo-1
+        image: '{{ .Values.mongo.image.repository }}:{{ .Values.mongo.image.tag }}'
+        args:
         - --replSet
         - '{{ .Values.mongo.replicaSet }}'
         - --port
         - '{{ .Values.mongo.port }}'
-        image: '{{ .Values.mongo.image.repository }}:{{ .Values.mongo.image.tag }}'
+        ports:
+        - containerPort: {{ .Values.mongo.port }}
+          protocol: TCP
         livenessProbe:
           exec:
             command:
-            - test $(mongosh --port {{ .Values.mongo.port }} --quiet --eval "try {rs.initiate({_id:'{{ .Values.mongo.replicaSet }}',members:[{_id:0,host:\"mongo-1:{{ .Values.mongo.port }}\"}]})} catch(e)
-              {rs.status().ok}") -eq 1
-          initialDelaySeconds: 30
-          periodSeconds: 10
-        name: mongo-1
-        ports:
-        - containerPort: '{{ .Values.mongo.port }}'
-          protocol: TCP
+            - /bin/sh
+            - -c
+            - mongosh --port {{ .Values.mongo.port }} --quiet --eval "try {rs.initiate({_id:'{{ .Values.mongo.replicaSet }}',members:[{_id:0,host:\"mongo-1-0.mongo-1.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.mongo.port }}\"}]})} catch(e) {}; db.adminCommand('ping')"
+          initialDelaySeconds: 60
+          periodSeconds: 15
+          timeoutSeconds: 30
+          failureThreshold: 6
         volumeMounts:
-        - mountPath: /data/db
-          name: mongo-1-claim0
-      restartPolicy: Always
+        - name: mongo-1-claim0
+          mountPath: /data/db
   serviceName: mongo-1
   volumeClaimTemplates:
   - metadata:
@@ -48,6 +51,9 @@ spec:
     spec:
       accessModes:
       - ReadWriteOnce
+      {{- if .Values.mongo.persistence.storageClass }}
+      storageClassName: {{ .Values.mongo.persistence.storageClass | quote }}
+      {{- end }}
       resources:
         requests:
           storage: '{{ .Values.mongo.persistence.size }}'

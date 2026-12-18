@@ -2,7 +2,7 @@ externalHostname: ''
 mongo:
   image:
     repository: mongo
-    tag: 7.0.28
+    tag: 7.0.45
   port: 27001
   replicaSet: rs0
   persistence:
@@ -11,28 +11,32 @@ mongo:
 redis:
   image:
     repository: redis/redis-stack-server
-    tag: 7.2.0-v6
+    tag: 7.2.0-v20
   port: 6379
   maxMemory: 256mb
   persistence:
     size: 5Gi
     storageClass: ''
-minio:
+garage:
   image:
-    repository: minio/minio
-    tag: RELEASE.2024-07-04T14-25-45Z
-  port: 9000
-  webPort: 9001
-  bucket: minio-bucket
-  accessKey: minio_access_key
-  secretKey: minio_secret_key
+    repository: dxflrs/garage
+    tag: v2.3.0
+  port: 3900
+  rpcPort: 3901
+  endpoint: http://garage:3900
+  bucket: any-sync-files
+  region: us-east-1
+  existingSecret: ''
+  accessKey: any_sync_access_key
+  secretKey: any_sync_secret_key
+  rpcSecret: ''
   persistence:
     size: 120Gi
     storageClass: ''
 coordinator:
   image:
     repository: ghcr.io/anyproto/any-sync-coordinator
-    tag: latest
+    tag: v0.13.0
   port: 1004
   quicPort: 1014
   nodePort: 30004
@@ -52,7 +56,7 @@ coordinator:
 filenode:
   image:
     repository: ghcr.io/anyproto/any-sync-filenode
-    tag: latest
+    tag: v0.13.0
   port: 1005
   quicPort: 1015
   nodePort: 30005
@@ -69,7 +73,7 @@ filenode:
 syncNode1:
   image:
     repository: ghcr.io/anyproto/any-sync-node
-    tag: latest
+    tag: v0.13.1
   port: 1001
   quicPort: 1011
   nodePort: 30001
@@ -85,7 +89,7 @@ syncNode1:
 syncNode2:
   image:
     repository: ghcr.io/anyproto/any-sync-node
-    tag: latest
+    tag: v0.13.1
   port: 1002
   quicPort: 1012
   nodePort: 30002
@@ -101,7 +105,7 @@ syncNode2:
 syncNode3:
   image:
     repository: ghcr.io/anyproto/any-sync-node
-    tag: latest
+    tag: v0.13.1
   port: 1003
   quicPort: 1013
   nodePort: 30003
@@ -117,7 +121,7 @@ syncNode3:
 consensusnode:
   image:
     repository: ghcr.io/anyproto/any-sync-consensusnode
-    tag: latest
+    tag: v0.13.0
   port: 1006
   quicPort: 1016
   nodePort: 30006
@@ -142,11 +146,7 @@ init:
 coordinatorBootstrap:
   image:
     repository: ghcr.io/anyproto/any-sync-coordinator
-    tag: latest
-createBucket:
-  image:
-    repository: minio/mc
-    tag: latest
+    tag: v0.13.0
 exportClientConfig:
   image:
     repository: bitnami/kubectl

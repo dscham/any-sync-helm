@@ -1,11 +1,11 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
+  name: any-sync-coordinator
   labels:
     app.kubernetes.io/name: any-sync-coordinator
     app.kubernetes.io/instance: '{{ .Release.Name }}'
     app.kubernetes.io/managed-by: '{{ .Release.Service }}'
-  name: any-sync-coordinator
 spec:
   replicas: 1
   selector:
@@ -21,13 +21,14 @@ spec:
         app.kubernetes.io/instance: '{{ .Release.Name }}'
         app.kubernetes.io/managed-by: '{{ .Release.Service }}'
     spec:
+      restartPolicy: Always
       containers:
-      - image: '{{ .Values.coordinator.image.repository }}:{{ .Values.coordinator.image.tag }}'
-        name: any-sync-coordinator
+      - name: any-sync-coordinator
+        image: '{{ .Values.coordinator.image.repository }}:{{ .Values.coordinator.image.tag }}'
         ports:
-        - containerPort: '{{ .Values.coordinator.port }}'
+        - containerPort: {{ .Values.coordinator.port }}
           protocol: TCP
-        - containerPort: '{{ .Values.coordinator.quicPort }}'
+        - containerPort: {{ .Values.coordinator.quicPort }}
           protocol: UDP
         - containerPort: 8000
           protocol: TCP
@@ -37,15 +38,14 @@ spec:
           requests:
             memory: '{{ .Values.coordinator.resources.requests.memory }}'
         volumeMounts:
-        - mountPath: /etc/any-sync-coordinator/config.yml
-          name: network-configs
+        - name: network-configs
+          mountPath: /etc/any-sync-coordinator/config.yml
           subPath: coordinator.yml
         - name: network-configs
           mountPath: /etc/any-sync-coordinator/network.yml
           subPath: network.yml
-        - mountPath: /networkStore
-          name: any-sync-coordinator-claim1
-      restartPolicy: Always
+        - name: any-sync-coordinator-claim1
+          mountPath: /networkStore
       volumes:
       - name: any-sync-coordinator-claim1
         persistentVolumeClaim:

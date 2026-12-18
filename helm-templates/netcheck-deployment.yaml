@@ -1,0 +1,59 @@
+{{- if .Values.netcheck.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: netcheck
+  labels:
+    app.kubernetes.io/name: netcheck
+    app.kubernetes.io/instance: {{ .Release.Name | quote }}
+    app.kubernetes.io/managed-by: {{ .Release.Service | quote }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: netcheck
+      app.kubernetes.io/instance: {{ .Release.Name | quote }}
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: netcheck
+        app.kubernetes.io/instance: {{ .Release.Name | quote }}
+        app.kubernetes.io/managed-by: {{ .Release.Service | quote }}
+    spec:
+      containers:
+        - name: netcheck
+          image: {{ printf "%s:%s" .Values.netcheck.image.repository .Values.netcheck.image.tag | quote }}
+          command:
+            - /bin/sh
+            - -c
+          args:
+            - |
+              while true; do
+                echo "$(date): Running netcheck..."
+                any-sync-netcheck -c /conf/nodes.yml 2>&1 | tee /tmp/netcheck-last.log
+                echo "$(date): Netcheck completed, waiting 5 seconds..."
+                sleep 5
+              done
+          livenessProbe:
+            exec:
+              command:
+                - /bin/sh
+                - -c
+                - "grep -qE 'netcheck\\s+success' /tmp/netcheck-last.log"
+            initialDelaySeconds: 30
+            periodSeconds: 15
+            timeoutSeconds: 10
+            failureThreshold: 6
+          volumeMounts:
+            - name: network-configs
+              mountPath: /conf/nodes.yml
+              subPath: client.yml
+              readOnly: true
+      restartPolicy: Always
+      volumes:
+        - name: network-configs
+          secret:
+            secretName: {{ include "any-sync.fullname" . }}-network-configs
+{{- end }}

@@ -6,19 +6,22 @@ Reads raw kompose YAML output from .tmp-chart/templates/,
 applies transformations, and writes the final chart to charts/any-sync/.
 
 Transformations:
-  1. Deployment → StatefulSet for mongo, redis, minio
-  2. Pod → Job for init, bootstrap, create-bucket (with Helm hook annotations)
-  3. Hardcoded values → {{ .Values.* }} Helm template references
-  4. PVCs → volumeClaimTemplates for StatefulSets
-  5. Annotation/label cleanup
-  6. Generate values.yaml from .env.example defaults
+  1. Exclude migration/legacy/build-only services (s3-guard, minio-legacy, s3-migrate, minio, create-bucket, any-sync-init)
+  2. Skip hand-crafted services provided by helm-templates/ (garage, netcheck)
+  3. Deployment → StatefulSet for mongo-1, redis (with volumeClaimTemplates + optional storageClassName)
+  4. Pod → Job for any-sync-coordinator-bootstrap (with Helm hook annotations + Secret mounts)
+  5. Hardcoded values → {{ .Values.* }} Helm template references (unquoted ints for ports)
+  6. Annotation/label/selector cleanup (app.kubernetes.io/* on Deployments, StatefulSets, Jobs, Services)
+  7. RFC 1123 lowercase Service port names
+  8. MongoDB FQDN single /bin/sh -c livenessProbe with relaxed timeouts
+  9. Generate values.yaml (v8.0.1 / Garage) and Chart.yaml (0.2.0 / 8.0.1)
 """
 
 import os
 import sys
-import re
 import copy
 import glob
+import re
 import yaml
 
 
@@ -26,7 +29,7 @@ import yaml
 # Configuration: which services get which treatment
 # ---------------------------------------------------------------------------
 
-STATEFULSET_SERVICES = {"mongo-1", "redis", "minio"}
+STATEFULSET_SERVICES = {"mongo-1", "redis"}
 
 JOB_SERVICES = {
     "any-sync-init": {
@@ -39,21 +42,29 @@ JOB_SERVICES = {
         "hook_weight": "1",
         "hook_delete_policy": "before-hook-creation",
     },
-    "create-bucket": {
-        "hook": "post-install,post-upgrade",
-        "hook_weight": "2",
-        "hook_delete_policy": "before-hook-creation",
-    },
 }
 
+# Services completely excluded from generated templates
+EXCLUDE_SERVICES = {
+    "s3-guard",
+    "minio-legacy",
+    "s3-migrate",
+    "minio",
+    "create-bucket",
+    "any-sync-init",
+}
+
+# Services provided as hand-crafted templates in helm-templates/
+HAND_CRAFTED_SERVICES = {"garage", "netcheck"}
+
 # Services that should NOT have a Service resource generated
-NO_SERVICE = {"netcheck", "any-sync-init", "any-sync-coordinator-bootstrap", "create-bucket"}
+NO_SERVICE = {"netcheck", "any-sync-init", "any-sync-coordinator-bootstrap", "garage"}
 
 # Maps kompose service names to values.yaml keys
 SERVICE_VALUE_KEYS = {
     "mongo-1": "mongo",
     "redis": "redis",
-    "minio": "minio",
+    "garage": "garage",
     "any-sync-coordinator": "coordinator",
     "any-sync-filenode": "filenode",
     "any-sync-node-1": "syncNode1",
@@ -63,24 +74,22 @@ SERVICE_VALUE_KEYS = {
     "netcheck": "netcheck",
     "any-sync-init": "init",
     "any-sync-coordinator-bootstrap": "coordinatorBootstrap",
-    "create-bucket": "createBucket",
 }
 
-# Image defaults extracted from .env.example
+# Image defaults pinned to upstream v8.0.1 .env.example (+ cluster 7.0.45 / 7.2.0-v20 patches)
 IMAGE_DEFAULTS = {
-    "mongo": {"repository": "mongo", "tag": "7.0.28"},
-    "redis": {"repository": "redis/redis-stack-server", "tag": "7.2.0-v6"},
-    "minio": {"repository": "minio/minio", "tag": "RELEASE.2024-07-04T14-25-45Z"},
-    "coordinator": {"repository": "ghcr.io/anyproto/any-sync-coordinator", "tag": "latest"},
-    "filenode": {"repository": "ghcr.io/anyproto/any-sync-filenode", "tag": "latest"},
-    "syncNode1": {"repository": "ghcr.io/anyproto/any-sync-node", "tag": "latest"},
-    "syncNode2": {"repository": "ghcr.io/anyproto/any-sync-node", "tag": "latest"},
-    "syncNode3": {"repository": "ghcr.io/anyproto/any-sync-node", "tag": "latest"},
-    "consensusnode": {"repository": "ghcr.io/anyproto/any-sync-consensusnode", "tag": "latest"},
+    "mongo": {"repository": "mongo", "tag": "7.0.45"},
+    "redis": {"repository": "redis/redis-stack-server", "tag": "7.2.0-v20"},
+    "garage": {"repository": "dxflrs/garage", "tag": "v2.3.0"},
+    "coordinator": {"repository": "ghcr.io/anyproto/any-sync-coordinator", "tag": "v0.13.0"},
+    "filenode": {"repository": "ghcr.io/anyproto/any-sync-filenode", "tag": "v0.13.0"},
+    "syncNode1": {"repository": "ghcr.io/anyproto/any-sync-node", "tag": "v0.13.1"},
+    "syncNode2": {"repository": "ghcr.io/anyproto/any-sync-node", "tag": "v0.13.1"},
+    "syncNode3": {"repository": "ghcr.io/anyproto/any-sync-node", "tag": "v0.13.1"},
+    "consensusnode": {"repository": "ghcr.io/anyproto/any-sync-consensusnode", "tag": "v0.13.0"},
     "netcheck": {"repository": "ghcr.io/anyproto/any-sync-tools", "tag": "latest"},
     "init": {"repository": "ghcr.io/anyproto/any-sync-tools", "tag": "latest"},
-    "coordinatorBootstrap": {"repository": "ghcr.io/anyproto/any-sync-coordinator", "tag": "latest"},
-    "createBucket": {"repository": "minio/mc", "tag": "latest"},
+    "coordinatorBootstrap": {"repository": "ghcr.io/anyproto/any-sync-coordinator", "tag": "v0.13.0"},
 }
 
 
@@ -88,20 +97,16 @@ IMAGE_DEFAULTS = {
 # YAML helpers
 # ---------------------------------------------------------------------------
 
-class LiteralStr(str):
-    """String that should be rendered as a YAML literal (for Helm templates)."""
+class PlainScalar(str):
+    """String rendered unquoted so Helm template expressions evaluate to ints."""
     pass
 
 
-def literal_representer(dumper, data):
-    """Don't quote strings that contain Helm template expressions."""
-    if "{{" in data:
-        # Use plain scalar style so {{ }} aren't quoted
-        return dumper.represent_scalar("tag:yaml.org,2002:str", data, style="")
-    return dumper.represent_scalar("tag:yaml.org,2002:str", data)
+def plain_scalar_representer(dumper, data):
+    return dumper.represent_scalar("tag:yaml.org,2002:str", data, style="")
 
 
-yaml.add_representer(str, literal_representer)
+yaml.add_representer(PlainScalar, plain_scalar_representer)
 
 
 def load_yaml(path):
@@ -111,8 +116,15 @@ def load_yaml(path):
 
 def dump_yaml(data, path):
     os.makedirs(os.path.dirname(path), exist_ok=True)
+    text = yaml.dump(data, default_flow_style=False, sort_keys=False, width=4096)
+    # PyYAML quotes plain scalars starting with '{'; unquote integer port template refs
+    text = re.sub(
+        r"(?m)^(\s*(?:-\s*)?(?:containerPort|port|targetPort|nodePort):\s*)'(\{\{\s*\.Values\.[\w.]+\s*\}\})'$",
+        r"\1\2",
+        text,
+    )
     with open(path, "w", encoding="utf-8", newline="\n") as f:
-        yaml.dump(data, f, default_flow_style=False, sort_keys=False, width=200)
+        f.write(text)
 
 
 def load_all_yamls(directory):
@@ -123,6 +135,28 @@ def load_all_yamls(directory):
         if data:
             results.append((os.path.basename(filepath), data))
     return results
+
+
+def inject_storage_class_template(path, value_key):
+    """Insert conditional storageClassName into StatefulSet volumeClaimTemplates."""
+    with open(path, "r", encoding="utf-8") as f:
+        content = f.read()
+    vct_marker = "volumeClaimTemplates:\n"
+    if vct_marker not in content or "storageClassName:" in content:
+        return
+    head, tail = content.split(vct_marker, 1)
+    m = re.search(r"(?m)^( +)resources:\n", tail)
+    if not m:
+        return
+    indent = m.group(1)
+    snippet = (
+        f"{indent}{{{{- if .Values.{value_key}.persistence.storageClass }}}}\n"
+        f"{indent}storageClassName: {{{{ .Values.{value_key}.persistence.storageClass | quote }}}}\n"
+        f"{indent}{{{{- end }}}}\n"
+    )
+    tail = tail[: m.start()] + snippet + tail[m.start() :]
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(head + vct_marker + tail)
 
 
 # ---------------------------------------------------------------------------
@@ -156,26 +190,39 @@ def clean_annotations(data):
 
 
 def clean_labels(data):
-    """Replace io.kompose.service labels with app.kubernetes.io labels."""
+    """Replace io.kompose.service labels and selectors with app.kubernetes.io labels."""
     service_name = get_service_name(data)
     if not service_name:
         return
 
     for loc in [data, data.get("spec", {}).get("template", {})]:
-        labels = loc.get("metadata", {}).get("labels", {})
+        if not loc:
+            continue
+        metadata = loc.get("metadata", {})
+        if not metadata:
+            continue
+        labels = metadata.get("labels", {})
         if "io.kompose.service" in labels:
             del labels["io.kompose.service"]
         labels["app.kubernetes.io/name"] = service_name
-        labels["app.kubernetes.io/instance"] = '{{ .Release.Name }}'
-        labels["app.kubernetes.io/managed-by"] = '{{ .Release.Service }}'
+        labels["app.kubernetes.io/instance"] = "{{ .Release.Name }}"
+        labels["app.kubernetes.io/managed-by"] = "{{ .Release.Service }}"
 
-    # Also fix selector matchLabels
     spec = data.get("spec", {})
-    match_labels = spec.get("selector", {}).get("matchLabels", {})
+    selector = spec.get("selector", {})
+
+    # Workload selector.matchLabels (Deployment / StatefulSet)
+    match_labels = selector.get("matchLabels", {})
     if "io.kompose.service" in match_labels:
         del match_labels["io.kompose.service"]
         match_labels["app.kubernetes.io/name"] = service_name
-        match_labels["app.kubernetes.io/instance"] = '{{ .Release.Name }}'
+        match_labels["app.kubernetes.io/instance"] = "{{ .Release.Name }}"
+
+    # Service spec.selector
+    if data.get("kind") == "Service" and "io.kompose.service" in selector:
+        del selector["io.kompose.service"]
+        selector["app.kubernetes.io/name"] = service_name
+        selector["app.kubernetes.io/instance"] = "{{ .Release.Name }}"
 
 
 # ---------------------------------------------------------------------------
@@ -191,14 +238,13 @@ def templatize_image(data, value_key):
         .get("containers", [])
     )
     if not containers:
-        # For bare Pods (before Job wrapping), containers are at spec.containers
         containers = data.get("spec", {}).get("containers", [])
 
     for container in containers:
         if "image" in container:
             container["image"] = (
-                f'{{{{ .Values.{value_key}.image.repository }}}}:'
-                f'{{{{ .Values.{value_key}.image.tag }}}}'
+                f"{{{{ .Values.{value_key}.image.repository }}}}:"
+                f"{{{{ .Values.{value_key}.image.tag }}}}"
             )
 
 
@@ -218,30 +264,42 @@ def templatize_resources(data, value_key):
         resources = container.get("resources", {})
         limits = resources.get("limits", {})
         if "memory" in limits:
-            # We inject both limits and requests for memory to prevent OOM
-            limits["memory"] = f'{{{{ .Values.{value_key}.resources.limits.memory }}}}'
+            limits["memory"] = f"{{{{ .Values.{value_key}.resources.limits.memory }}}}"
             if "requests" not in resources:
                 resources["requests"] = {}
-            resources["requests"]["memory"] = f'{{{{ .Values.{value_key}.resources.requests.memory }}}}'
+            resources["requests"]["memory"] = f"{{{{ .Values.{value_key}.resources.requests.memory }}}}"
             container["resources"] = resources
 
 
+# ---------------------------------------------------------------------------
+# Secret config mounts
+# ---------------------------------------------------------------------------
+
 def templatize_secret_mounts(data, service_name):
-    """Replace PVC mounts for config and AWS credentials with K8s Secret mounts."""
+    """Replace PVC mounts for config and AWS credentials with K8s Secret mounts.
+
+    Supports both Deployments (spec.template.spec) and bare Pods (spec).
+    """
     config_mapping = {
         "any-sync-node-1": "node-1.yml",
         "any-sync-node-2": "node-2.yml",
         "any-sync-node-3": "node-3.yml",
         "any-sync-coordinator": "coordinator.yml",
+        "any-sync-coordinator-bootstrap": "coordinator.yml",
         "any-sync-filenode": "filenode.yml",
-        "any-sync-consensusnode": "consensusnode.yml"
+        "any-sync-consensusnode": "consensusnode.yml",
     }
     if service_name not in config_mapping:
         return
 
     config_key = config_mapping[service_name]
-    
-    containers = data.get("spec", {}).get("template", {}).get("spec", {}).get("containers", [])
+
+    if "template" in data.get("spec", {}):
+        pod_spec = data["spec"]["template"].setdefault("spec", {})
+    else:
+        pod_spec = data.setdefault("spec", {})
+
+    containers = pod_spec.get("containers", [])
     for container in containers:
         new_mounts = []
         for mount in container.get("volumeMounts", []):
@@ -251,11 +309,11 @@ def templatize_secret_mounts(data, service_name):
                 mount["subPath"] = config_key
                 mount["mountPath"] = mount_path + "/config.yml"
                 new_mounts.append(mount)
-                if service_name == "any-sync-coordinator":
+                if service_name in ("any-sync-coordinator", "any-sync-coordinator-bootstrap"):
                     new_mounts.append({
                         "name": "network-configs",
                         "mountPath": "/etc/any-sync-coordinator/network.yml",
-                        "subPath": "network.yml"
+                        "subPath": "network.yml",
                     })
             elif mount_path == "/root/.aws":
                 mount["name"] = "network-configs"
@@ -266,34 +324,37 @@ def templatize_secret_mounts(data, service_name):
                 new_mounts.append(mount)
         container["volumeMounts"] = new_mounts
 
-    volumes = data.get("spec", {}).get("template", {}).get("spec", {}).get("volumes", [])
-    referenced_volumes = set()
-    for container in containers:
-        for mount in container.get("volumeMounts", []):
-            referenced_volumes.add(mount["name"])
-            
-    new_volumes = []
-    for vol in volumes:
-        if vol.get("name") in referenced_volumes and vol.get("name") != "network-configs":
-            new_volumes.append(vol)
-            
+    volumes = pod_spec.get("volumes", [])
+    referenced_volumes = {
+        mount["name"]
+        for container in containers
+        for mount in container.get("volumeMounts", [])
+    }
+
+    new_volumes = [
+        vol for vol in volumes
+        if vol.get("name") in referenced_volumes and vol.get("name") != "network-configs"
+    ]
+
     if "network-configs" in referenced_volumes:
         new_volumes.append({
             "name": "network-configs",
             "secret": {
                 "secretName": '{{ include "any-sync.fullname" . }}-network-configs'
-            }
+            },
         })
-        
-    data.setdefault("spec", {}).setdefault("template", {}).setdefault("spec", {})["volumes"] = new_volumes
+
+    pod_spec["volumes"] = new_volumes
 
 
+# ---------------------------------------------------------------------------
+# Port and probe templating
+# ---------------------------------------------------------------------------
 
-# Port and service-name values that need templatizing
 PORT_DEFAULTS = {
     "mongo": 27001,
     "redis": 6379,
-    "minio": 9000,
+    "garage": 3900,
     "coordinator": 1004,
     "filenode": 1005,
     "syncNode1": 1001,
@@ -324,9 +385,9 @@ def templatize_ports(data, value_key):
         return
 
     default_port = PORT_DEFAULTS[value_key]
-    port_ref = f'{{{{ .Values.{value_key}.port }}}}'
+    port_str_ref = f"{{{{ .Values.{value_key}.port }}}}"
+    port_int_ref = PlainScalar(port_str_ref)
 
-    # Templatize container ports and args
     containers = (
         data.get("spec", {})
         .get("template", {})
@@ -334,52 +395,75 @@ def templatize_ports(data, value_key):
         .get("containers", [])
     )
     for container in containers:
-        # Container ports
+        # Container ports (unquoted integers after Helm renders)
         for port_entry in container.get("ports", []):
             if port_entry.get("containerPort") == default_port:
-                port_entry["containerPort"] = port_ref
-            # QUIC port
+                port_entry["containerPort"] = port_int_ref
             if value_key in QUIC_PORT_DEFAULTS:
                 quic_default = QUIC_PORT_DEFAULTS[value_key]
                 if port_entry.get("containerPort") == quic_default:
-                    port_entry["containerPort"] = f'{{{{ .Values.{value_key}.quicPort }}}}'
+                    port_entry["containerPort"] = PlainScalar(
+                        f"{{{{ .Values.{value_key}.quicPort }}}}"
+                    )
 
-        # Command args (e.g. mongo --port 27001)
+        # Command args (strings)
         args = container.get("args", [])
         for i, arg in enumerate(args):
             if arg == str(default_port):
-                args[i] = port_ref
+                args[i] = port_str_ref
 
-        # Mongo-specific: templatize replica set name and port in liveness probe
+        # Mongo-specific: replica set arg + single /bin/sh -c FQDN livenessProbe
         if value_key == "mongo":
-            rs_ref = '{{ .Values.mongo.replicaSet }}'
             for arg_idx, arg in enumerate(args):
                 if arg == "rs0":
-                    args[arg_idx] = rs_ref
+                    args[arg_idx] = "{{ .Values.mongo.replicaSet }}"
 
-            probe = container.get("livenessProbe", {}).get("exec", {})
-            cmd = probe.get("command", [])
-            for i, c in enumerate(cmd):
-                if isinstance(c, str) and "rs.initiate" in c:
-                    c = c.replace("27001", '{{ .Values.mongo.port }}')
-                    c = c.replace("rs0", '{{ .Values.mongo.replicaSet }}')
-                    cmd[i] = c
+            container["livenessProbe"] = {
+                "exec": {
+                    "command": [
+                        "/bin/sh",
+                        "-c",
+                        (
+                            'mongosh --port {{ .Values.mongo.port }} --quiet --eval '
+                            '"try {rs.initiate({_id:\'{{ .Values.mongo.replicaSet }}\','
+                            'members:[{_id:0,host:\\"mongo-1-0.mongo-1.'
+                            '{{ .Release.Namespace }}.svc.cluster.local:'
+                            '{{ .Values.mongo.port }}\\"}]})} catch(e) {}; '
+                            'db.adminCommand(\'ping\')"'
+                        ),
+                    ]
+                },
+                "initialDelaySeconds": 60,
+                "periodSeconds": 15,
+                "timeoutSeconds": 30,
+                "failureThreshold": 6,
+            }
+
+        # Redis-specific: templatize --maxmemory and livenessProbe port
+        if value_key == "redis":
+            for i, arg in enumerate(args):
+                if arg == "--maxmemory" and i + 1 < len(args):
+                    args[i + 1] = "{{ .Values.redis.maxMemory }}"
+            probe_cmd = container.get("livenessProbe", {}).get("exec", {}).get("command", [])
+            for i, token in enumerate(probe_cmd):
+                if token == str(default_port):
+                    probe_cmd[i] = port_str_ref
 
 
 def templatize_service_ports(data, value_key):
-    """Replace hardcoded port numbers in Service specs with {{ .Values }} refs.
+    """Replace hardcoded port numbers in Service specs with unquoted {{ .Values }} refs.
 
     For externally-exposed any-sync services, also:
     - Set type: NodePort
     - Add nodePort fields
     - Templatize QUIC ports
+    - Lowercase port names for RFC 1123 compliance
     """
     if value_key not in PORT_DEFAULTS:
         return
 
     default_port = PORT_DEFAULTS[value_key]
-    port_ref = f'{{{{ .Values.{value_key}.port }}}}'
-
+    port_int_ref = PlainScalar(f"{{{{ .Values.{value_key}.port }}}}")
     is_external = value_key in EXTERNAL_SERVICES
 
     if is_external:
@@ -388,27 +472,28 @@ def templatize_service_ports(data, value_key):
     for port_entry in data.get("spec", {}).get("ports", []):
         # TCP port
         if port_entry.get("port") == default_port or port_entry.get("name") == str(default_port):
-            port_entry["name"] = f'{value_key}-tcp'
-            port_entry["port"] = port_ref
-            port_entry["targetPort"] = port_ref
+            port_entry["name"] = f"{value_key}-tcp".lower()
+            port_entry["port"] = port_int_ref
+            port_entry["targetPort"] = port_int_ref
             if is_external:
-                port_entry["nodePort"] = f'{{{{ .Values.{value_key}.nodePort }}}}'
+                port_entry["nodePort"] = PlainScalar(f"{{{{ .Values.{value_key}.nodePort }}}}")
         elif port_entry.get("targetPort") == default_port:
-            port_entry["targetPort"] = port_ref
+            port_entry["targetPort"] = port_int_ref
             if port_entry.get("port") == default_port:
-                port_entry["port"] = port_ref
+                port_entry["port"] = port_int_ref
 
         # QUIC port
         if value_key in QUIC_PORT_DEFAULTS:
             quic_default = QUIC_PORT_DEFAULTS[value_key]
             if port_entry.get("port") == quic_default or port_entry.get("name") == str(quic_default):
-                quic_ref = f'{{{{ .Values.{value_key}.quicPort }}}}'
-                port_entry["name"] = f'{value_key}-quic'
-                port_entry["port"] = quic_ref
-                port_entry["targetPort"] = quic_ref
+                quic_int_ref = PlainScalar(f"{{{{ .Values.{value_key}.quicPort }}}}")
+                port_entry["name"] = f"{value_key}-quic".lower()
+                port_entry["port"] = quic_int_ref
+                port_entry["targetPort"] = quic_int_ref
                 if is_external:
-                    port_entry["nodePort"] = f'{{{{ .Values.{value_key}.quicNodePort }}}}'
-
+                    port_entry["nodePort"] = PlainScalar(
+                        f"{{{{ .Values.{value_key}.quicNodePort }}}}"
+                    )
 
 
 # ---------------------------------------------------------------------------
@@ -421,14 +506,9 @@ def convert_to_statefulset(deployment, pvc_files, service_name, value_key):
     deployment["apiVersion"] = "apps/v1"
 
     spec = deployment["spec"]
-
-    # Add serviceName (required for StatefulSets)
     spec["serviceName"] = service_name
-
-    # Remove strategy (invalid for StatefulSets)
     spec.pop("strategy", None)
 
-    # Collect matching PVC definitions and convert to volumeClaimTemplates
     volume_claim_templates = []
     volumes = spec.get("template", {}).get("spec", {}).get("volumes", [])
     remaining_volumes = []
@@ -443,7 +523,7 @@ def convert_to_statefulset(deployment, pvc_files, service_name, value_key):
                     "accessModes": pvc_data.get("spec", {}).get("accessModes", ["ReadWriteOnce"]),
                     "resources": {
                         "requests": {
-                            "storage": f'{{{{ .Values.{value_key}.persistence.size }}}}'
+                            "storage": f"{{{{ .Values.{value_key}.persistence.size }}}}"
                         }
                     },
                 },
@@ -469,13 +549,14 @@ def convert_to_statefulset(deployment, pvc_files, service_name, value_key):
 def convert_to_job(pod, service_name):
     """Wrap a bare Pod spec in a Job with Helm hook annotations."""
     hook_config = JOB_SERVICES[service_name]
+    labels = pod["metadata"].get("labels", {})
 
     job = {
         "apiVersion": "batch/v1",
         "kind": "Job",
         "metadata": {
             "name": pod["metadata"]["name"],
-            "labels": pod["metadata"].get("labels", {}),
+            "labels": copy.deepcopy(labels),
             "annotations": {
                 "helm.sh/hook": hook_config["hook"],
                 "helm.sh/hook-weight": hook_config["hook_weight"],
@@ -486,7 +567,7 @@ def convert_to_job(pod, service_name):
             "backoffLimit": 1,
             "template": {
                 "metadata": {
-                    "labels": pod["metadata"].get("labels", {}),
+                    "labels": copy.deepcopy(labels),
                 },
                 "spec": {
                     "containers": pod["spec"]["containers"],
@@ -496,8 +577,7 @@ def convert_to_job(pod, service_name):
         },
     }
 
-    # Carry over volumes if present
-    if "volumes" in pod["spec"]:
+    if "volumes" in pod["spec"] and pod["spec"]["volumes"]:
         job["spec"]["template"]["spec"]["volumes"] = pod["spec"]["volumes"]
 
     return job
@@ -518,7 +598,7 @@ def make_headless_service(service_data):
 # ---------------------------------------------------------------------------
 
 def generate_values(env_example_path):
-    """Generate values.yaml from .env.example defaults."""
+    """Generate values.yaml with v8.0.1 / Garage defaults."""
     values = {
         # REQUIRED: set this to the external hostname or IP where clients connect
         "externalHostname": "",
@@ -534,13 +614,21 @@ def generate_values(env_example_path):
             "maxMemory": "256mb",
             "persistence": {"size": "5Gi", "storageClass": ""},
         },
-        "minio": {
-            "image": IMAGE_DEFAULTS["minio"],
-            "port": 9000,
-            "webPort": 9001,
-            "bucket": "minio-bucket",
-            "accessKey": "minio_access_key",
-            "secretKey": "minio_secret_key",
+        "garage": {
+            "image": IMAGE_DEFAULTS["garage"],
+            "port": 3900,
+            "rpcPort": 3901,
+            "endpoint": "http://garage:3900",
+            "bucket": "any-sync-files",
+            "region": "us-east-1",
+            # Existing Secret with keys: AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, GARAGE_RPC_SECRET.
+            # When set, the chart skips creating <fullname>-garage-credentials.
+            "existingSecret": "",
+            # Only used when existingSecret is empty. Override for production or use existingSecret.
+            "accessKey": "any_sync_access_key",
+            "secretKey": "any_sync_secret_key",
+            # 64-hex-char RPC secret (generate with: openssl rand -hex 32). Required unless existingSecret is set.
+            "rpcSecret": "",
             "persistence": {"size": "120Gi", "storageClass": ""},
         },
         "coordinator": {
@@ -556,7 +644,7 @@ def generate_values(env_example_path):
             },
             "resources": {
                 "limits": {"memory": "1.5Gi"},
-                "requests": {"memory": "1.5Gi"}
+                "requests": {"memory": "1.5Gi"},
             },
             "persistence": {"size": "1Gi", "storageClass": ""},
         },
@@ -569,7 +657,7 @@ def generate_values(env_example_path):
             "defaultLimit": 107374182400,
             "resources": {
                 "limits": {"memory": "1.5Gi"},
-                "requests": {"memory": "1.5Gi"}
+                "requests": {"memory": "1.5Gi"},
             },
             "persistence": {"size": "120Gi", "storageClass": ""},
         },
@@ -581,7 +669,7 @@ def generate_values(env_example_path):
             "quicNodePort": 30011,
             "resources": {
                 "limits": {"memory": "1.5Gi"},
-                "requests": {"memory": "1.5Gi"}
+                "requests": {"memory": "1.5Gi"},
             },
             "persistence": {"size": "10Gi", "storageClass": ""},
         },
@@ -593,7 +681,7 @@ def generate_values(env_example_path):
             "quicNodePort": 30012,
             "resources": {
                 "limits": {"memory": "1.5Gi"},
-                "requests": {"memory": "1.5Gi"}
+                "requests": {"memory": "1.5Gi"},
             },
             "persistence": {"size": "10Gi", "storageClass": ""},
         },
@@ -605,7 +693,7 @@ def generate_values(env_example_path):
             "quicNodePort": 30013,
             "resources": {
                 "limits": {"memory": "1.5Gi"},
-                "requests": {"memory": "1.5Gi"}
+                "requests": {"memory": "1.5Gi"},
             },
             "persistence": {"size": "10Gi", "storageClass": ""},
         },
@@ -617,7 +705,7 @@ def generate_values(env_example_path):
             "quicNodePort": 30016,
             "resources": {
                 "limits": {"memory": "1.5Gi"},
-                "requests": {"memory": "1.5Gi"}
+                "requests": {"memory": "1.5Gi"},
             },
             "persistence": {"size": "1Gi", "storageClass": ""},
         },
@@ -630,9 +718,6 @@ def generate_values(env_example_path):
         },
         "coordinatorBootstrap": {
             "image": IMAGE_DEFAULTS["coordinatorBootstrap"],
-        },
-        "createBucket": {
-            "image": IMAGE_DEFAULTS["createBucket"],
         },
         "exportClientConfig": {
             "image": {
@@ -652,16 +737,26 @@ def process(input_dir, output_dir, env_example_path):
 
     all_files = load_all_yamls(templates_in)
 
-    # Separate files by type
     deployments = {}
     services = {}
     pods = {}
     pvcs = {}
     configmaps = {}
 
+    skip_all = EXCLUDE_SERVICES | HAND_CRAFTED_SERVICES
+
     for filename, data in all_files:
         kind = data.get("kind", "")
         service_name = get_service_name(data)
+
+        if kind == "PersistentVolumeClaim":
+            claim_name = data.get("metadata", {}).get("name", "")
+            pvcs[claim_name] = data
+            continue
+
+        if service_name in skip_all:
+            print(f"  Skip ({kind}): {service_name}")
+            continue
 
         if kind == "Deployment":
             deployments[service_name] = data
@@ -669,14 +764,11 @@ def process(input_dir, output_dir, env_example_path):
             services[service_name] = data
         elif kind == "Pod":
             pods[service_name] = data
-        elif kind == "PersistentVolumeClaim":
-            claim_name = data.get("metadata", {}).get("name", "")
-            pvcs[claim_name] = data
         elif kind == "ConfigMap":
             configmaps[service_name] = data
 
     # --- Process StatefulSets ---
-    for svc_name in STATEFULSET_SERVICES:
+    for svc_name in sorted(STATEFULSET_SERVICES):
         if svc_name not in deployments:
             print(f"  WARN: {svc_name} deployment not found, skipping StatefulSet conversion")
             continue
@@ -684,7 +776,6 @@ def process(input_dir, output_dir, env_example_path):
         dep = deployments.pop(svc_name)
         value_key = get_value_key(svc_name)
 
-        # Extract service name BEFORE cleaning labels (clean_labels removes io.kompose.service)
         clean_annotations(dep)
         clean_labels(dep)
         templatize_image(dep, value_key)
@@ -693,10 +784,11 @@ def process(input_dir, output_dir, env_example_path):
 
         statefulset = convert_to_statefulset(dep, pvcs, svc_name, value_key)
         out_name = f"{svc_name}-statefulset.yaml"
-        dump_yaml(statefulset, os.path.join(templates_out, out_name))
+        out_path = os.path.join(templates_out, out_name)
+        dump_yaml(statefulset, out_path)
+        inject_storage_class_template(out_path, value_key)
         print(f"  StatefulSet: {out_name}")
 
-        # Make the matching service headless
         if svc_name in services:
             svc_data = services.pop(svc_name)
             clean_annotations(svc_data)
@@ -708,12 +800,8 @@ def process(input_dir, output_dir, env_example_path):
             print(f"  Service (headless): {out_name}")
 
     # --- Process Jobs ---
-    # Skip any-sync-init: we have a hand-crafted init-job.yaml that uses
-    # the published any-sync-tools image with scripts mounted as ConfigMaps
-    SKIP_JOBS = {"any-sync-init"}
-
-    for svc_name, hook_config in JOB_SERVICES.items():
-        if svc_name in SKIP_JOBS:
+    for svc_name in sorted(JOB_SERVICES.keys()):
+        if svc_name in skip_all:
             pods.pop(svc_name, None)
             print(f"  Job: {svc_name} — skipped (hand-crafted template)")
             continue
@@ -728,17 +816,16 @@ def process(input_dir, output_dir, env_example_path):
         clean_annotations(pod)
         clean_labels(pod)
         templatize_image(pod, value_key)
+        templatize_secret_mounts(pod, svc_name)
 
         job = convert_to_job(pod, svc_name)
-        # Clean labels on the job too
-        clean_labels(job)
-
         out_name = f"{svc_name}-job.yaml"
         dump_yaml(job, os.path.join(templates_out, out_name))
         print(f"  Job: {out_name}")
 
     # --- Process remaining Deployments ---
-    for svc_name, dep in deployments.items():
+    for svc_name in sorted(deployments.keys()):
+        dep = deployments[svc_name]
         value_key = get_value_key(svc_name)
 
         clean_annotations(dep)
@@ -753,10 +840,11 @@ def process(input_dir, output_dir, env_example_path):
         print(f"  Deployment: {out_name}")
 
     # --- Process remaining Services ---
-    for svc_name, svc_data in services.items():
+    for svc_name in sorted(services.keys()):
         if svc_name in NO_SERVICE:
             continue
 
+        svc_data = services[svc_name]
         clean_annotations(svc_data)
         clean_labels(svc_data)
         templatize_service_ports(svc_data, get_value_key(svc_name))
@@ -766,36 +854,33 @@ def process(input_dir, output_dir, env_example_path):
         print(f"  Service: {out_name}")
 
     # --- Process ConfigMaps (pass through with cleanup) ---
-    # Skip any-sync-init: we have a hand-crafted templatized init-env-configmap.yaml
-    SKIP_CONFIGMAPS = {"any-sync-init"}
-    for svc_name, cm in configmaps.items():
-        if svc_name in SKIP_CONFIGMAPS:
-            print(f"  ConfigMap: {svc_name} — skipped (hand-crafted template)")
-            continue
+    for svc_name in sorted(configmaps.keys()):
+        cm = configmaps[svc_name]
         clean_annotations(cm)
-        # Keep kompose labels for configmaps as they link to services
         out_name = f"{svc_name}-configmap.yaml"
         dump_yaml(cm, os.path.join(templates_out, out_name))
         print(f"  ConfigMap: {out_name}")
 
     # --- Write remaining PVCs that are actually referenced ---
     used_pvcs = set()
-    
-    # Find all referenced PVCs in StatefulSets, Deployments, and Jobs
-    # We check the templates output directory directly to see what actually survived
     for root, dirs, files in os.walk(templates_out):
         for f in files:
-            if not (f.endswith("-deployment.yaml") or f.endswith("-statefulset.yaml") or f.endswith("-job.yaml")):
+            if not (
+                f.endswith("-deployment.yaml")
+                or f.endswith("-statefulset.yaml")
+                or f.endswith("-job.yaml")
+            ):
                 continue
-            with open(os.path.join(root, f), 'r') as fh:
+            with open(os.path.join(root, f), "r", encoding="utf-8") as fh:
                 content = fh.read()
             for claim_name in pvcs.keys():
                 if f"claimName: {claim_name}" in content:
                     used_pvcs.add(claim_name)
 
-    for claim_name, pvc_data in pvcs.items():
+    for claim_name in sorted(pvcs.keys()):
         if claim_name not in used_pvcs:
             continue
+        pvc_data = pvcs[claim_name]
         clean_annotations(pvc_data)
         out_name = f"{claim_name}-pvc.yaml"
         dump_yaml(pvc_data, os.path.join(templates_out, out_name))
@@ -804,21 +889,21 @@ def process(input_dir, output_dir, env_example_path):
     # --- Generate values.yaml ---
     values = generate_values(env_example_path)
     dump_yaml(values, os.path.join(output_dir, "values.yaml"))
-    print(f"  values.yaml generated")
+    print("  values.yaml generated")
 
     # --- Write Chart.yaml ---
     chart = {
         "apiVersion": "v2",
         "name": "any-sync",
         "description": "Helm chart for Anytype any-sync self-hosted infrastructure",
-        "version": "0.1.0",
-        "appVersion": "0.11.1",
+        "version": "0.2.0",
+        "appVersion": "8.0.1",
         "keywords": ["anytype", "any-sync", "self-hosted", "p2p"],
         "home": "https://github.com/anyproto/any-sync-dockercompose",
         "sources": ["https://github.com/anyproto/any-sync-dockercompose"],
     }
     dump_yaml(chart, os.path.join(output_dir, "Chart.yaml"))
-    print(f"  Chart.yaml generated")
+    print("  Chart.yaml generated")
 
 
 def main():

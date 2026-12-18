@@ -41,13 +41,13 @@ data:
 
     yamux:
         listenAddrs:
-            - %ANY_SYNC_COORDINATOR_ADDRESSES%
+            - 0.0.0.0:%ANY_SYNC_COORDINATOR_PORT%
         writeTimeoutSec: 10
         dialTimeoutSec: 10
 
     quic:
         listenAddrs:
-            - %ANY_SYNC_COORDINATOR_QUIC_ADDRESSES%
+            - 0.0.0.0:%ANY_SYNC_COORDINATOR_QUIC_PORT%
         writeTimeoutSec: 10
         dialTimeoutSec: 10
 
@@ -58,12 +58,12 @@ data:
 
   filenode.yml: |
     s3Store:
-        bucket: %MINIO_BUCKET%
-        indexBucket: %MINIO_BUCKET%
+        bucket: %S3_BUCKET%
+        indexBucket: %S3_BUCKET%
         maxThreads: 16
         profile: default
-        region: us-east-1
-        endpoint: http://minio:%MINIO_PORT%
+        region: %S3_REGION%
+        endpoint: %S3_ENDPOINT%
         forcePathStyle: true
 
     redis:
@@ -77,13 +77,13 @@ data:
 
     yamux:
         listenAddrs:
-            - %ANY_SYNC_FILENODE_ADDRESSES%
+            - 0.0.0.0:%ANY_SYNC_FILENODE_PORT%
         writeTimeoutSec: 10
         dialTimeoutSec: 10
 
     quic:
         listenAddrs:
-            - %ANY_SYNC_FILENODE_QUIC_ADDRESSES%
+            - 0.0.0.0:%ANY_SYNC_FILENODE_QUIC_PORT%
         writeTimeoutSec: 10
         dialTimeoutSec: 10
 
@@ -102,13 +102,13 @@ data:
 
     yamux:
         listenAddrs:
-            - %ANY_SYNC_CONSENSUSNODE_ADDRESSES%
+            - 0.0.0.0:%ANY_SYNC_CONSENSUSNODE_PORT%
         writeTimeoutSec: 10
         dialTimeoutSec: 10
 
     quic:
         listenAddrs:
-            - %ANY_SYNC_CONSENSUSNODE_QUIC_ADDRESSES%
+            - 0.0.0.0:%ANY_SYNC_CONSENSUSNODE_QUIC_PORT%
         writeTimeoutSec: 10
         dialTimeoutSec: 10
 
@@ -123,12 +123,12 @@ data:
 
     yamux:
         listenAddrs:
-            - %ANY_SYNC_NODE_1_ADDRESSES%
+            - 0.0.0.0:%ANY_SYNC_NODE_1_PORT%
         writeTimeoutSec: 10
         dialTimeoutSec: 10
     quic:
         listenAddrs:
-            - %ANY_SYNC_NODE_1_QUIC_ADDRESSES%
+            - 0.0.0.0:%ANY_SYNC_NODE_1_QUIC_PORT%
         writeTimeoutSec: 10
         dialTimeoutSec: 10
 
@@ -146,9 +146,9 @@ data:
 
     s3Store:
         enabled: false
-        region: us-east-1
-        endpoint: http://minio:%MINIO_PORT%
-        bucket: %MINIO_BUCKET%
+        region: %S3_REGION%
+        endpoint: %S3_ENDPOINT%
+        bucket: %S3_BUCKET%
         keyPrefix: "node_storage/node-1"
         forcePathStyle: true
 
@@ -168,12 +168,12 @@ data:
 
     yamux:
         listenAddrs:
-            - %ANY_SYNC_NODE_2_ADDRESSES%
+            - 0.0.0.0:%ANY_SYNC_NODE_2_PORT%
         writeTimeoutSec: 10
         dialTimeoutSec: 10
     quic:
         listenAddrs:
-            - %ANY_SYNC_NODE_2_QUIC_ADDRESSES%
+            - 0.0.0.0:%ANY_SYNC_NODE_2_QUIC_PORT%
         writeTimeoutSec: 10
         dialTimeoutSec: 10
 
@@ -191,9 +191,9 @@ data:
 
     s3Store:
         enabled: false
-        region: us-east-1
-        endpoint: http://minio:%MINIO_PORT%
-        bucket: %MINIO_BUCKET%
+        region: %S3_REGION%
+        endpoint: %S3_ENDPOINT%
+        bucket: %S3_BUCKET%
         keyPrefix: "node_storage/node-2"
         forcePathStyle: true
 
@@ -213,12 +213,12 @@ data:
 
     yamux:
         listenAddrs:
-            - %ANY_SYNC_NODE_3_ADDRESSES%
+            - 0.0.0.0:%ANY_SYNC_NODE_3_PORT%
         writeTimeoutSec: 10
         dialTimeoutSec: 10
     quic:
         listenAddrs:
-            - %ANY_SYNC_NODE_3_QUIC_ADDRESSES%
+            - 0.0.0.0:%ANY_SYNC_NODE_3_QUIC_PORT%
         writeTimeoutSec: 10
         dialTimeoutSec: 10
 
@@ -236,9 +236,9 @@ data:
 
     s3Store:
         enabled: false
-        region: us-east-1
-        endpoint: http://minio:%MINIO_PORT%
-        bucket: %MINIO_BUCKET%
+        region: %S3_REGION%
+        endpoint: %S3_ENDPOINT%
+        bucket: %S3_BUCKET%
         keyPrefix: "node_storage/node-3"
         forcePathStyle: true
 

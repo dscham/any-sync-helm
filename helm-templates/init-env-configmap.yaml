@@ -83,13 +83,12 @@ data:
     REDIS_URL="redis://${REDIS_HOST}:${REDIS_PORT}?dial_timeout=3&read_timeout=6s"
     REDIS_MAXMEMORY={{ .Values.redis.maxMemory }}
 
-    # MinIO
-    AWS_ACCESS_KEY_ID={{ .Values.minio.accessKey }}
-    AWS_SECRET_ACCESS_KEY={{ .Values.minio.secretKey }}
-    MINIO_BUCKET={{ .Values.minio.bucket }}
-    MINIO_PORT={{ .Values.minio.port }}
-    EXTERNAL_MINIO_PORT=${MINIO_PORT}
-    MINIO_WEB_PORT={{ .Values.minio.webPort }}
+    # S3-compatible object storage (Garage)
+    AWS_ACCESS_KEY_ID={{ .Values.garage.accessKey }}
+    AWS_SECRET_ACCESS_KEY={{ .Values.garage.secretKey }}
+    S3_ENDPOINT={{ .Values.garage.endpoint }}
+    S3_BUCKET={{ .Values.garage.bucket }}
+    S3_REGION={{ .Values.garage.region }}
 
     # Resource limits
     STORAGE_DIR=./storage
