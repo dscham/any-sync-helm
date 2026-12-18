@@ -15,7 +15,7 @@ data:
     replication_factor = 1
 
     rpc_bind_addr   = "[::]:{{ .Values.garage.rpcPort }}"
-    rpc_public_addr = "garage:{{ .Values.garage.rpcPort }}"
+    rpc_public_addr = "127.0.0.1:{{ .Values.garage.rpcPort }}"
 
     [s3_api]
     api_bind_addr = "[::]:{{ .Values.garage.port }}"

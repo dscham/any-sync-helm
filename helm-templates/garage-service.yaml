@@ -8,6 +8,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ .Release.Service | quote }}
 spec:
   clusterIP: None
+  publishNotReadyAddresses: true
   ports:
     - name: garage-s3
       port: {{ .Values.garage.port }}
